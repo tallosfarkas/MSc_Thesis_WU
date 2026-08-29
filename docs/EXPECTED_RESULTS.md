@@ -90,17 +90,29 @@ thesis leads RQ3 with the out-of-sample tests below rather than the in-sample so
 ## Out-of-sample (the strict test)
 
 Re-discovering the dictionary on pre-date text only (expanding-window vintages), then trading each
-vintage the following year, US CRSP:
+vintage the following year, US CRSP. **Run this with `GEO_OOS_STRICT=1`** (see below): a call is kept
+only where the vintage dictionary that scored it was learned *before* the call, which restricts the
+test to **2013–2025, 144 months**.
 
-| Measure | In-sample α (*t*) | OOS, re-learned dictionary α (*t*) |
-|---|---|---|
-| GeoRisk | 0.26 (2.74) | −0.02 (**−0.06**) — dies |
-| GeoSentiment | 0.19 (1.80) | 0.77 (**2.58**) — survives, stronger |
+| Measure | Full-sample dict., full sample α (*t*) | Full-sample dict., 2013–2025 α (*t*) | Re-learned dict., 2013–2025 α (*t*) |
+|---|---|---|---|
+| GeoRisk | 0.26 (2.74) | 0.48 (**3.35**) | 0.30 (**2.97**) |
+| GeoSentiment | 0.19 (1.80) | 0.16 (1.63) | 0.53 (**4.66**) |
 
-The tone premium survives the strictest look-ahead test; the risk-count alpha does not. The gentler
-fixed-dictionary walk-forward OOS (real-time factor betas, 36-month warm-up) passes for both:
-GeoRisk *t* = 2.23, GeoSentiment *t* = 2.36. On the global LSEG sample the re-learned tone strategy
-is fragile (*t* = 0.38), matching the return-source asymmetry.
+The middle column trades the full-sample word list over exactly the real-time months, so columns 1→2
+isolate the period and columns 2→3 isolate the dictionary. Re-learning **cuts the GeoRisk alpha by
+about a third and roughly triples the GeoSentiment one**; both stay significant. Walk-forward factor
+betas on top (36-month warm-up, so neither the dictionary nor the betas see the future): GeoRisk
+0.42 (*t* = 3.69), GeoSentiment 0.55 (*t* = 3.77) over 108 months. On the global LSEG sample the
+re-learned GeoSentiment strategy is fragile (*t* = 1.67), matching the return-source asymmetry.
+
+**Why the flag matters.** The corpus files `calls_YYYY.rds` are keyed by the year a transcript
+*arrived*, not the year of the call, so each vintage exposure file carries a tail of older, late-filed
+calls. Pooling every `exposure_rt_<Y>.rds` without the flag scores about 7% of calls with a dictionary
+from their own future and builds pre-2013 quintiles out of a median of ten stocks a side against ~518
+in the main sort. That pooled variant reports GeoRisk −0.02 (−0.06) and GeoSentiment 0.77 (2.58); it is
+**not** the protocol the thesis uses. `pipeline/R/16_oos_vintage_audit.R` reproduces both and prints
+the difference.
 
 Split-half for the contemporaneous RQ1: −5.95 / −4.69.
 
@@ -154,8 +166,8 @@ Both stay positive; the tone strategy is roughly halved.
 | RQ3 GeoRisk in-sample *t* | 2.87 | 2.74 |
 | RQ3 GeoRisk walk-forward OOS *t* | 2.60 | 2.23 |
 | RQ3 GeoSentiment walk-forward OOS *t* | 2.37 | 2.36 |
-| RQ3 GeoRisk re-discovery OOS *t* | 0.60 | −0.06 |
-| RQ3 GeoSentiment re-discovery OOS *t* | 2.07 | 2.58 |
+| RQ3 GeoRisk re-discovery OOS *t* (strict, 2013–2025) | — | 2.97 |
+| RQ3 GeoSentiment re-discovery OOS *t* (strict, 2013–2025) | — | 4.66 |
 | **RQ3 GeoSentiment in-sample *t*** | **2.13** | **1.80 (null)** |
 
 The single fragile cell (RQ3 GeoSentiment in-sample) flips from a tokenisation-alignment artifact to

@@ -140,7 +140,21 @@ Rscript pipeline/R/05q_augmented_spanning.R       # 8-factor spanning
 Rscript pipeline/R/05p_hp_controls.R              # Hoberg-Phillips product-market controls
 Rscript pipeline/R/05l_tnic_spillover.R           # TNIC peer spillover
 Rscript pipeline/R/05t_defense_cuts.R             # industry (SIC2 / GICS-neutral), size splits
+GEO_OOS_STRICT=1 \
 Rscript pipeline/R/14_realtime_dict_oos.R         # out-of-sample: real-time dictionary re-discovery
+Rscript pipeline/R/16_oos_vintage_audit.R         # audit: strict vs pooled OOS book (diagnostic)
+```
+
+`GEO_OOS_STRICT=1` is required to reproduce the thesis. It keeps a call in the out-of-sample book only
+where the vintage dictionary that scored it was learned before the call, and writes
+`out/analysis/realtime_dict_oos_min_strict.json`. Without it the vintage files are pooled, which scores
+about 7% of calls with a dictionary from their own future and gives a different, look-ahead-contaminated
+OOS result. The same flag applies to the two thesis builders, which then write every table, figure and
+numbers file with a `_strict` suffix:
+
+```bash
+GEO_TAG=_min GEO_OOS_STRICT=1 Rscript thesis/R/build_strategy_chart_min.R
+GEO_OOS_STRICT=1 Rscript thesis/R/build_thesis_artifacts_min.R
 ```
 
 `05n_event_study.R` needs a working `arrow` install to read the daily parquet. If `arrow` fails
