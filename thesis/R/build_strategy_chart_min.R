@@ -18,6 +18,18 @@ if (!dir.exists(file.path(root, "out"))) root <- getwd()
 thesis <- file.path(root, "docs", "thesis"); figdir <- file.path(thesis, "figures"); bwdir <- file.path(figdir, "bw")
 dir.create(bwdir, showWarnings = FALSE, recursive = TRUE)
 
+# STRICT OOS protocol (GEO_OOS_STRICT=1): the re-learned-dictionary book keeps only calls
+# scored by their OWN vintage (call year == vintage year). Pooling every exposure_rt_<Y>.rds
+# also picks up late-filed older calls scored with a LATER dictionary -- look-ahead, and it
+# builds 10-stock pre-2013 quintiles. Strict mode drops them and writes every artefact with a
+# "_strict" suffix, so the two thesis variants never overwrite each other.
+STRICT <- nzchar(Sys.getenv("GEO_OOS_STRICT")); SFX <- if (STRICT) "_strict" else ""
+sfxf <- function(f) sub("\\.(pdf|tex|json)$", paste0(SFX, "\\.\\1"), f)
+if (STRICT) {
+  .ggsave <- ggplot2::ggsave
+  ggsave <- function(filename, ...) .ggsave(sfxf(filename), ...)
+}
+
 # ---- 1. GeoRisk EW long-short, CRSP monthly (replicates 05j) ---------
 fq <- as.data.table(readRDS(file.path(root, "out/exposure_min/exposure_firmquarter_crsp.rds")))
 fq[, permno := as.integer(permno)]; fq[, form_q := as.Date(ISOdate(year, (quarter - 1L) * 3L + 1L, 1L))]
@@ -197,7 +209,11 @@ ann_alpha <- function(x, col) { dd <- merge(x, ff5m, by = "Month"); dd <- dd[is.
 # permno via the v8.2 crosswalk -- the same book the OOS alpha in Section 4.4 trades.
 p_rt <- tryCatch({
   rtf <- sort(list.files(file.path(root, "out/exposure_min"), pattern = "^exposure_rt_\\d{4}\\.rds$", full.names = TRUE))
-  rt  <- rbindlist(lapply(rtf, readRDS), use.names = TRUE, fill = TRUE)
+  rt  <- rbindlist(lapply(rtf, function(f) { d <- as.data.table(readRDS(f))
+    d[, vintage := as.integer(sub(".*_(\\d{4})\\.rds$", "\\1", f))]; d }), use.names = TRUE, fill = TRUE)
+  if (STRICT) { n0 <- nrow(rt); rt <- rt[year == vintage]
+    cat(sprintf("OOS book: STRICT, kept %s of %s rows (%.1f%%), years %d..%d\n",
+        format(nrow(rt), big.mark = ","), format(n0, big.mark = ","), 100*nrow(rt)/n0, min(rt$year), max(rt$year))) }
   emap <- as.data.table(readRDS(file.path(root, "ra_project/GEO_RA_mapping_v8.2/output/ec_ccm_map_v8.rds")))
   emap <- unique(emap[!is.na(permno), .(Id = eventId, permno = as.integer(permno))], by = "Id")
   fqr <- merge(rt[, .(Id, year, quarter, GeoRisk, GeoSentiment)], emap, by = "Id")
@@ -234,7 +250,7 @@ for (mm in c("GeoRisk", "GeoSentiment")) {
   }
 }
 TAG <- Sys.getenv("GEO_TAG")   # honour the version tag like 05b-05o do
-write_json(tc_out, file.path(root, paste0("out/analysis/q3_trading_costs", TAG, ".json")), auto_unbox = TRUE, digits = 4)
+write_json(tc_out, file.path(root, paste0("out/analysis/q3_trading_costs", TAG, SFX, ".json")), auto_unbox = TRUE, digits = 4)
 tc_dt <- rbindlist(tc_long); tcw <- rbindlist(tc_wide)
 # total-market benchmark on the same months as each panel, built exactly as in fig 4.8/4.9
 # (MktRF + RF, starting at 1) so the two cumulative-growth figures are directly comparable.
@@ -305,14 +321,14 @@ local({
   writeLines(c("\\begin{tabular}{lccc}", "\\toprule",
                " & Return (\\%) & Vol.\\ (\\%) & Sharpe \\\\", "\\midrule",
                unlist(rows), "\\bottomrule", "\\end{tabular}"),
-             file.path(root, "docs/thesis/tables/tab_q3_sharpe.tex"))
+             file.path(root, paste0("docs/thesis/tables/tab_q3_sharpe", SFX, ".tex")))
   # ...and the same figures as JSON, so the Section 4.4 prose can pull them live
   # instead of repeating them by hand (a typed number here would drift from the table).
   jj <- list(mkt = as.list(round(am_all, 2)))
   for (m in c("GeoRisk", "GeoSentiment")) {
     jj[[m]]     <- as.list(round(ann(tc_net(m)$gross), 2))
     jj[[paste0(m, "_oos")]] <- if (!is.null(p_rt)) as.list(round(ann(tc_net(m, p_rt)$gross), 2)) else NULL }
-  write_json(jj, file.path(root, paste0("out/analysis/q3_sharpe", TAG, ".json")),
+  write_json(jj, file.path(root, paste0("out/analysis/q3_sharpe", TAG, SFX, ".json")),
              auto_unbox = TRUE, digits = 4)
   cat("wrote tab_q3_sharpe.tex (in-sample + re-learned OOS, long legs dropped)\n") })
 

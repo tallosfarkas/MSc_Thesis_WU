@@ -22,6 +22,13 @@ have_nw <- requireNamespace("sandwich", quietly = TRUE)
 .root <- function(){d<-normalizePath(getwd());while(d!="/"){if(file.exists(file.path(d,"pipeline/config/params.yml")))return(d);d<-dirname(d)};stop("no root")}
 exp_dirname <- function() { .e <- Sys.getenv("GEO_EXPO"); if (nzchar(Sys.getenv("GEOV2"))||identical(.e,"v2")) "exposure_v2" else if (nzchar(.e)) paste0("exposure_",.e) else "exposure" }
 TAG  <- Sys.getenv("GEO_TAG")   # "" (untagged) | "_min" (v2) | "_v11" (frozen); tags the output JSON
+# STRICT protocol (GEO_OOS_STRICT=1): a call dated year y may only be scored by the
+# vintage-y dictionary (text <= y-1). The corpus files calls_YYYY.rds are keyed by the
+# year the transcript ARRIVED, not the year of the call, so exposure_rt_<Y>.rds carries
+# a tail of older, late-filed calls; pooling every vintage file therefore scores some
+# pre-Y calls with a LATER dictionary (look-ahead) and builds very thin pre-2013
+# portfolios out of those stragglers. Strict mode drops them and writes a _strict JSON.
+STRICT <- nzchar(Sys.getenv("GEO_OOS_STRICT"))
 ROOT <- .root(); ANA <- file.path(ROOT,"out","analysis"); EXP <- file.path(ROOT,"out",exp_dirname())
 DV   <- file.path(ROOT,"out","dict","vintage"); CFG <- file.path(ROOT,"pipeline","config")
 say  <- function(...) cat(sprintf(...),"\n")
@@ -78,7 +85,20 @@ if (!is.null(fd) && length(vfiles)) {
 
 # ---- load the real-time per-call exposure (Phase B) --------------------------
 rtf <- sort(list.files(EXP, pattern="^exposure_rt_\\d{4}\\.rds$", full.names=TRUE))
-rt  <- if (length(rtf)) rbindlist(lapply(rtf, readRDS), use.names=TRUE, fill=TRUE) else NULL
+rt  <- if (length(rtf)) rbindlist(lapply(rtf, function(f){
+         d <- as.data.table(readRDS(f)); d[, vintage := as.integer(sub(".*_(\\d{4})\\.rds$","\\1",f))]; d
+       }), use.names=TRUE, fill=TRUE) else NULL
+if (!is.null(rt)) {
+  n0 <- nrow(rt); off <- sum(rt$year != rt$vintage)
+  say("[realtime] %s rows | %s off-protocol (call year != vintage year), %s of them look-ahead",
+      format(n0,big.mark=","), format(off,big.mark=","), format(sum(rt$year < rt$vintage),big.mark=","))
+  if (STRICT) { rt <- rt[year == vintage]
+    say("[realtime] STRICT: kept %s rows (%.1f%%), years %d..%d", format(nrow(rt),big.mark=","),
+        100*nrow(rt)/n0, min(rt$year), max(rt$year)) }
+  out$protocol <- if (STRICT) "strict (call year == vintage year)" else "pooled (all vintage files)"
+  out$rows_total <- n0; out$rows_off_protocol <- off; out$rows_used <- nrow(rt)
+  out$rt_year_min <- min(rt$year); out$rt_year_max <- max(rt$year)
+}
 
 # ---- (2a) LSEG real-time L/S (ticker) ---------------------------------------
 mpath <- { cand <- c(file.path(ANA,sprintf("panel_ric_monthly%s.rds",TAG)), file.path(ANA,"panel_ric_monthly.rds")); w <- cand[file.exists(cand)]; if (length(w)) w[1] else cand[1] }  # prefer the tagged panel (v2: _min)
@@ -92,9 +112,11 @@ if (!is.null(rt) && all(c("ticker","year","quarter") %in% names(rt)) && file.exi
     retL <- pm[, c("ticker","Month",rc), with=FALSE]; setnames(retL, rc, "RetM")
     fqL <- merge(fixedL, rt_fq, by=c("ticker","year","quarter"), all.x=TRUE)
     lse <- list()
-    for (base in c("GeoRisk","GeoSentiment")) lse[[base]] <- list(
-      fixed   = alpha_inoos(ls_table(fqL, "ticker", base,           retL, "RetM")),
-      realtime= alpha_inoos(ls_table(fqL, "ticker", paste0(base,"_rt"), retL, "RetM")))
+    for (base in c("GeoRisk","GeoSentiment")) { wF <- ls_table(fqL,"ticker",base,retL,"RetM")
+      wR <- ls_table(fqL,"ticker",paste0(base,"_rt"),retL,"RetM")
+      lse[[base]] <- list(fixed = alpha_inoos(wF), realtime = alpha_inoos(wR),
+        # like-for-like: the FULL-SAMPLE dictionary traded over exactly the real-time months
+        fixed_window = if (!is.null(wR)) alpha_inoos(wF[Month %in% wR$Month]) else NULL) }
     out$lseg_realtime <- lse; say("[realtime LSEG] done")
   }
 } else say("[realtime LSEG] inputs not ready -> skipped")
@@ -111,12 +133,14 @@ if (!is.null(rt) && "Id" %in% names(rt) && file.exists(mapf) && file.exists(crm)
   retC <- as.data.table(readRDS(crm)); retC[, permno:=as.integer(permno)]; if("Month"%in%names(retC)) retC[,Month:=as.Date(Month)]
   rcn <- intersect(c("RetM","ret","RetM_w"), names(retC))[1]; retC <- retC[, c("permno","Month",rcn), with=FALSE]; setnames(retC, rcn, "RetM")
   crp <- list()
-  for (base in c("GeoRisk","GeoSentiment")) crp[[base]] <- list(
-    fixed   = alpha_inoos(ls_table(fqC, "permno", base,           retC, "RetM")),
-    realtime= alpha_inoos(ls_table(fqC, "permno", paste0(base,"_rt"), retC, "RetM")))
+  for (base in c("GeoRisk","GeoSentiment")) { wF <- ls_table(fqC,"permno",base,retC,"RetM")
+    wR <- ls_table(fqC,"permno",paste0(base,"_rt"),retC,"RetM")
+    crp[[base]] <- list(fixed = alpha_inoos(wF), realtime = alpha_inoos(wR),
+      # like-for-like: the FULL-SAMPLE dictionary traded over exactly the real-time months
+      fixed_window = if (!is.null(wR)) alpha_inoos(wF[Month %in% wR$Month]) else NULL) }
   out$crsp_realtime <- crp; say("[realtime CRSP] done")
 } else say("[realtime CRSP] inputs not ready (need ec_ccm map + crsp returns + fixed CRSP exposure) -> skipped")
 
-outf <- sprintf("realtime_dict_oos%s.json", TAG)
+outf <- sprintf("realtime_dict_oos%s%s.json", TAG, if (STRICT) "_strict" else "")
 write_json(out, file.path(ANA,outf), pretty=TRUE, auto_unbox=TRUE, na="null", digits=6)
 say("\n  wrote out/analysis/%s", outf)
