@@ -277,7 +277,13 @@ BLTY <- c("Gross" = "solid", "Net of costs" = "42", "OOS gross" = "22",
           "OOS net of costs" = "13", "FF market" = "longdash")
 for (mm in c("GeoRisk", "GeoSentiment")) {
   stub <- if (mm == "GeoRisk") "risk" else "sent"
-  d <- tc_dt[measure == mm]; w <- tcw[measure == mm]
+  # STRICT: the re-learned book starts in 2013, so a dashed line that begins at $1 in the
+  # middle of the panel invites an end-point comparison across two different windows. Keep
+  # this figure to the in-sample pair, and put the matched-window version in its own figure
+  # below (fig_q3_netcost_oos_*), where every series starts together.
+  d <- if (STRICT) tc_dt[measure == mm & !series %in% c("OOS gross", "OOS net of costs")]
+       else tc_dt[measure == mm]
+  w <- tcw[measure == mm]
   base <- ggplot() + geom_hline(yintercept = 1, colour = "grey80") +
     scale_x_date(date_breaks = "3 years", date_labels = "%Y") + scale_y_log10() +
     labs(x = NULL, y = "Cumulative growth of $1 (log, 1 = start)") + theme_thesis()
@@ -302,22 +308,41 @@ for (mm in c("GeoRisk", "GeoSentiment")) {
 # Written here (not hand-typed) so the table cannot drift from the series.
 # ---------------------------------------------------------------------
 local({
+  # in strict mode every OOS row is restricted to the real-time window, so say which one
+  oosSpanLab <- if (STRICT && !is.null(p_rt))
+    sprintf(", %d--%d", min(year(p_rt$Month)), max(year(p_rt$Month))) else ""
+  # strict table carries two decimals (its prose does too); the pooled table keeps one, as printed
+  D <- if (STRICT) 2L else 1L
+  row <- function(lab, x) sprintf(paste0("%s & %.", D, "f & %.", D, "f & %.2f \\\\"),
+                                  lab, x["ret"], x["vol"], x["sh"])
   ann <- function(r) { r <- r[is.finite(r)]
     c(ret = 100*12*mean(r), vol = 100*sqrt(12)*sd(r), sh = sqrt(12)*mean(r)/sd(r)) }
   rows <- list()
   for (mm in c("GeoRisk", "GeoSentiment")) {
-    a <- ann(tc_net(mm)$gross)
-    rows[[length(rows)+1]] <- sprintf("%s$^{\\text{raw}}$ long--short (Q5$-$Q1) & %.1f & %.1f & %.2f \\\\",
-                                      mm, a["ret"], a["vol"], a["sh"])
-    if (!is.null(p_rt)) { b <- ann(tc_net(mm, p_rt)$gross)
-      rows[[length(rows)+1]] <- sprintf("\\quad re-learned dictionary (OOS) & %.1f & %.1f & %.2f \\\\",
-                                        b["ret"], b["vol"], b["sh"]) } }
+    rows[[length(rows)+1]] <- row(sprintf("%s$^{\\text{raw}}$ long--short (Q5$-$Q1)", mm),
+                                  ann(tc_net(mm)$gross))
+    if (!is.null(p_rt))
+      rows[[length(rows)+1]] <- row(sprintf("\\quad re-learned dictionary (OOS%s)", oosSpanLab),
+                                    ann(tc_net(mm, p_rt)$gross)) }
   mk <- merge(ff[, .(Month, MktRF, RF)], data.table(Month = sort(unique(tc_dt$Month))), by = "Month")
   am <- ann(mk$MktRF)                                    # excess of the T-bill rate
-  am_all <- c(ret = 100*12*mean(mk$MktRF + mk$RF), vol = am["vol"], sh = am["sh"])
+  am_all <- c(ret = 100*12*mean(mk$MktRF + mk$RF), vol = unname(am["vol"]), sh = unname(am["sh"]))
   names(am_all) <- c("ret", "vol", "sh")
-  rows[[length(rows)+1]] <- sprintf("Market (Fama--French) & %.1f & %.1f & %.2f \\\\",
-                                    100*12*mean(mk$MktRF + mk$RF), am["vol"], am["sh"])
+  rows[[length(rows)+1]] <- row(sprintf("Market (Fama--French)%s",
+                                        if (nzchar(oosSpanLab)) ", full sample" else ""), am_all)
+  # The OOS rows trade a later, shorter window than the in-sample ones, so the full-sample
+  # market is the wrong benchmark for them: over the real-time window the market Sharpe is
+  # materially higher. Give the OOS rows their own market row rather than let the reader
+  # compare across windows.
+  am_oos <- NULL
+  if (!is.null(p_rt) && nzchar(oosSpanLab)) {
+    mo  <- sort(unique(tc_net("GeoRisk", p_rt)$Month))
+    mk2 <- merge(ff[, .(Month, MktRF, RF)], data.table(Month = mo), by = "Month")
+    a2  <- ann(mk2$MktRF)
+    am_oos <- c(ret = 100*12*mean(mk2$MktRF + mk2$RF), vol = unname(a2["vol"]), sh = unname(a2["sh"]))
+    names(am_oos) <- c("ret", "vol", "sh")
+    rows[[length(rows)+1]] <- row(sprintf("\\quad market over the same months%s", oosSpanLab), am_oos)
+  }
   writeLines(c("\\begin{tabular}{lccc}", "\\toprule",
                " & Return (\\%) & Vol.\\ (\\%) & Sharpe \\\\", "\\midrule",
                unlist(rows), "\\bottomrule", "\\end{tabular}"),
@@ -325,12 +350,44 @@ local({
   # ...and the same figures as JSON, so the Section 4.4 prose can pull them live
   # instead of repeating them by hand (a typed number here would drift from the table).
   jj <- list(mkt = as.list(round(am_all, 2)))
+  if (!is.null(am_oos)) jj$mkt_oos <- as.list(round(am_oos, 2))
   for (m in c("GeoRisk", "GeoSentiment")) {
     jj[[m]]     <- as.list(round(ann(tc_net(m)$gross), 2))
     jj[[paste0(m, "_oos")]] <- if (!is.null(p_rt)) as.list(round(ann(tc_net(m, p_rt)$gross), 2)) else NULL }
   write_json(jj, file.path(root, paste0("out/analysis/q3_sharpe", TAG, SFX, ".json")),
              auto_unbox = TRUE, digits = 4)
   cat("wrote tab_q3_sharpe.tex (in-sample + re-learned OOS, long legs dropped)\n") })
+
+# ---------------------------------------------------------------------
+# STRICT only: the matched-window twins. Same cost model, same measures, but every series
+# starts at $1 in the first month the re-learned book trades, so the in-sample path, the
+# out-of-sample path and the market are all on the same horizon and can be read against
+# each other directly.
+# ---------------------------------------------------------------------
+if (STRICT && !is.null(p_rt)) for (mm in c("GeoRisk", "GeoSentiment")) {
+  stub <- if (mm == "GeoRisk") "risk" else "sent"
+  s0 <- tc_net(mm); so <- tc_net(mm, p_rt); setorder(s0, Month); setorder(so, Month)
+  t0 <- min(so$Month); s0 <- s0[Month >= t0]
+  reb <- function(x, col, lab) { m0 <- min(x$Month) %m-% months(1L)
+    data.table(Month = c(m0, x$Month), cum = c(1, cumprod(1 + x[[col]])), series = lab, measure = mm) }
+  mk <- mkt_tot[Month %in% so$Month]; setorder(mk, Month)
+  dd <- rbindlist(list(reb(s0, "gross", "Gross"), reb(s0, "net", "Net of costs"),
+                       reb(so, "gross", "OOS gross"), reb(so, "net", "OOS net of costs"),
+                       data.table(Month = c(min(mk$Month) %m-% months(1L), mk$Month),
+                                  cum = c(1, cumprod(1 + mk$mkt)), series = "FF market", measure = mm)))
+  dd[, series := factor(series, levels = SLEV)]
+  b2 <- ggplot() + geom_hline(yintercept = 1, colour = "grey80") +
+    scale_x_date(date_breaks = "2 years", date_labels = "%Y") + scale_y_log10() +
+    labs(x = NULL, y = "Cumulative growth of $1 (log, 1 = start)") + theme_thesis()
+  ggsave(file.path(figdir, paste0("fig_q3_netcost_oos_", stub, ".pdf")),
+         b2 + geom_line(data = dd, aes(Month, cum, colour = series, linetype = series), linewidth = 0.7) +
+           scale_colour_manual(values = CCOL, name = NULL) + scale_linetype_manual(values = CLTY, name = NULL),
+         width = 6.4, height = 3.1, device = PDF_DEV)
+  ggsave(file.path(bwdir, paste0("fig_q3_netcost_oos_", stub, ".pdf")),
+         b2 + geom_line(data = dd, aes(Month, cum, linetype = series), colour = "black", linewidth = 0.6) +
+           scale_linetype_manual(values = BLTY, name = NULL),
+         width = 6.4, height = 3.1, device = PDF_DEV)
+}
 
 cat(sprintf("wrote fig_q3_netcost_{risk,sent}.pdf; GeoRisk gross %.2f%%/net %.2f%%; GeoSent gross %.2f%%/net %.2f%%\n",
     tc_out$GeoRisk$gross_ann, tc_out$GeoRisk$net_ann, tc_out$GeoSentiment$gross_ann, tc_out$GeoSentiment$net_ann))

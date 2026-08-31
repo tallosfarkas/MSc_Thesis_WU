@@ -2107,29 +2107,35 @@ local({
     r <- cm$q3[cm$q3$measure == meas, ]
     fcell(r$ew_alpha, r$ew_t)
   } # identical to Table 4.8
-  rows_rd <- c(
-    sprintf(
-      "GeoRisk%s & %s & %s \\\\",
-      R,
-      inEW("GeoRisk"),
-      fcell(rd$GeoRisk$realtime$alpha, rd$GeoRisk$realtime$t)
-    ),
-    sprintf(
-      "GeoSentiment%s & %s & %s \\\\",
-      R,
-      inEW("GeoSentiment"),
-      fcell(rd$GeoSentiment$realtime$alpha, rd$GeoSentiment$realtime$t)
-    )
-  )
+  # STRICT mode: the re-learned column trades a later, shorter window than the headline
+  # in-sample one, so a two-column table would compare dictionary AND period at once.
+  # The middle column holds the window fixed and changes only the dictionary
+  # (fixed_window = the full-sample word list over exactly the real-time months), which
+  # is what separates the two effects. Non-strict keeps the original two columns.
+  fw   <- !is.null(rd$GeoRisk$fixed_window)
+  yr0  <- tryCatch(J("realtime_dict_oos.json")$rt_year_min, error = function(e) NULL)
+  yr1  <- tryCatch(J("realtime_dict_oos.json")$rt_year_max, error = function(e) NULL)
+  span <- if (!is.null(yr0)) sprintf("%s--%s", yr0, yr1) else "real-time window"
+  row1 <- function(m) if (fw)
+      sprintf("%s%s & %s & %s & %s \\\\", m, R, inEW(m),
+              fcell(rd[[m]]$fixed_window$alpha, rd[[m]]$fixed_window$t),
+              fcell(rd[[m]]$realtime$alpha,     rd[[m]]$realtime$t))
+    else
+      sprintf("%s%s & %s & %s \\\\", m, R, inEW(m),
+              fcell(rd[[m]]$realtime$alpha, rd[[m]]$realtime$t))
+  rows_rd <- c(row1("GeoRisk"), row1("GeoSentiment"))
   writetab(
     "tab_q3_rediscovery.tex",
-    tabular(
-      "lcc",
-      c(
-        "Measure & In-sample $\\alpha$~$(t)$ & OOS, re-learned dictionary $\\alpha$~$(t)$\\\\"
-      ),
-      rows_rd
-    )
+    if (fw)
+      tabular("lccc",
+        c(sprintf("& \\multicolumn{2}{c}{Full-sample dictionary} & Re-learned dictionary\\\\"),
+          "\\cmidrule(lr){2-3}\\cmidrule(lr){4-4}",
+          sprintf("Measure & Full sample $\\alpha$~$(t)$ & %s $\\alpha$~$(t)$ & %s $\\alpha$~$(t)$\\\\", span, span)),
+        rows_rd)
+    else
+      tabular("lcc",
+        c("Measure & In-sample $\\alpha$~$(t)$ & OOS, re-learned dictionary $\\alpha$~$(t)$\\\\"),
+        rows_rd)
   )
   cat("RQ3/robustness/OOS artefacts OK\n")
 })
